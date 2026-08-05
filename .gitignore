@@ -1,0 +1,12 @@
+# Never commit real secrets
+.env
+.env.local
+*.env
+!*.env.example
+
+# Docker / compose
+docker-compose.override.yml
+
+# OS junk
+.DS_Store
+Thumbs.db
