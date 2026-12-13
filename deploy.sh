@@ -2,19 +2,35 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 fail() { printf 'ERROR: %s\n' "$1" >&2; exit 1; }
-docker compose version >/dev/null
 
-if [[ -e .env || -L .env ]]; then
-  echo "Using existing .env; administrator settings only apply to an empty database."
-  docker compose up -d --wait --wait-timeout 120
-  echo "Containers started. Check the web UI using the settings in .env."
+generate_only=false
+case "${1:-}" in
+  "") ;;
+  --generate-only) generate_only=true ;;
+  *) fail "Usage: bash deploy.sh [--generate-only]" ;;
+esac
+(( $# <= 1 )) || fail "Unexpected arguments."
+docker compose version >/dev/null
+# The generated YAML is the only configuration. Do not load legacy .env.
+export COMPOSE_DISABLE_ENV_FILE=1
+
+if [[ -e docker-compose.yml || -L docker-compose.yml ]]; then
+  [[ -f docker-compose.yml && ! -L docker-compose.yml ]] || fail "Expected a regular docker-compose.yml."
+  chmod 600 docker-compose.yml
+  echo "Using existing docker-compose.yml; not changing credentials or settings."
+  if "$generate_only"; then exit 0; fi
+  docker compose -f docker-compose.yml config --quiet
+  docker compose -f docker-compose.yml up -d --wait --wait-timeout 180
+  echo "Containers started. Check the configured web UI."
   exit 0
 fi
 
-# Do not generate new credentials for an existing volume from an older version.
+# Never generate new database credentials for an existing installation.
+# Conservative check covers custom Compose project names too.
 existing=$(docker volume ls --filter label=com.docker.compose.volume=guacamole-db-data --format '{{.Name}}')
-[[ -z "$existing" ]] || fail "Existing Guacamole volume detected. Recreate .env with ORIGINAL DB credentials and bind/port settings. Do not delete your volume."
-[[ -z "${GUAC_PASSWORD:-}" ]] || fail "For custom DB credentials, create .env manually."
+[[ -z "$existing" ]] || fail "Existing Guacamole volume detected. Follow README migration instructions using ORIGINAL database credentials."
+[[ ! -e .env && ! -L .env ]] || fail "Legacy .env detected. Follow README migration instructions; it will not be sourced or deleted."
+[[ -z "${GUAC_PASSWORD:-}" ]] || fail "For a custom DB password, configure the Compose template manually."
 
 admin=${GUAC_ADMIN_USERNAME:-}
 if [[ -z "$admin" ]]; then
@@ -28,6 +44,7 @@ if [[ -z "$password" ]]; then
   echo
 fi
 (( ${#password} >= 12 )) || fail "Administrator password must be at least 12 characters."
+[[ ! "$password" =~ [[:cntrl:]] ]] || fail "Control characters are not supported in passwords."
 
 bind=${GUAC_BIND_ADDRESS:-}
 if [[ -z "$bind" ]]; then
@@ -39,6 +56,7 @@ IFS=. read -r a b c d <<< "$bind"
 for octet in "$a" "$b" "$c" "$d"; do
   (( 10#$octet <= 255 )) || fail "Invalid IPv4 address."
 done
+bind=$((10#$a)).$((10#$b)).$((10#$c)).$((10#$d))
 port=${GUAC_PORT:-}
 if [[ -z "$port" ]]; then
   read -rp 'Web UI port [8082]: ' port
@@ -48,32 +66,61 @@ fi
 port=$((10#$port))
 db=${GUAC_DATABASE:-guacamole_db}
 dbuser=${GUAC_USERNAME:-guacamole_user}
-[[ "$db" =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ && "$dbuser" =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ ]] || fail "Invalid database name or user; use manual configuration."
-
+[[ "$db" =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ && "$dbuser" =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ ]] || fail "Invalid database name or user; configure manually."
 dbpassword=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 [[ "$dbpassword" =~ ^[a-f0-9]{64}$ && "$dbpassword" != "$password" ]] || fail "Could not generate a distinct database password."
 
-# Write persistent settings atomically without overwriting existing secrets.
-# Admin password is transient; it is not written to disk by this script.
+# Escape double-quoted YAML and Compose's dollar interpolation independently.
+# A character loop avoids sed replacement and shell expansion of user input.
+yaml_string() {
+  local value="$1" ch i
+  printf '"'
+  for ((i=0; i<${#value}; i++)); do
+    ch=${value:i:1}
+    case "$ch" in
+      '\') printf '%s' '\\' ;;
+      '"') printf '%s' '\"' ;;
+      '$') printf '%s' '$$' ;;
+      *) printf '%s' "$ch" ;;
+    esac
+  done
+  printf '"'
+}
+
+# Render only known template lines, retaining every explanatory comment.
+# Validate before publishing; never print the resolved configuration.
 umask 077
-tmp=$(mktemp .env.tmp.XXXXXX)
+tmp=$(mktemp .docker-compose.tmp.XXXXXX)
 trap 'rm -f -- "$tmp"' EXIT
-cat > "$tmp" <<ENV
-GUAC_DATABASE=$db
-GUAC_USERNAME=$dbuser
-GUAC_PASSWORD=$dbpassword
-GUAC_ADMIN_PASSWORD=
-GUAC_ADMIN_USERNAME=$admin
-GUAC_BIND_ADDRESS=$bind
-GUAC_PORT=$port
-ENV
-ln -- "$tmp" .env || fail "Could not create .env without overwriting."
+replaced=0
+while IFS= read -r line || [[ -n "$line" ]]; do
+  case "$line" in
+    '      POSTGRES_DB: &db-name "guacamole_db"')
+      printf '      POSTGRES_DB: &db-name %s\n' "$(yaml_string "$db")" ;;
+    '      POSTGRES_USER: &db-user "guacamole_user"')
+      printf '      POSTGRES_USER: &db-user %s\n' "$(yaml_string "$dbuser")" ;;
+    '      POSTGRES_PASSWORD: &db-password ""')
+      printf '      POSTGRES_PASSWORD: &db-password %s\n' "$(yaml_string "$dbpassword")" ;;
+    '      GUAC_ADMIN_USERNAME: "guacadmin"')
+      printf '      GUAC_ADMIN_USERNAME: %s\n' "$(yaml_string "$admin")" ;;
+    '      GUAC_ADMIN_PASSWORD: ""')
+      printf '      GUAC_ADMIN_PASSWORD: %s\n' "$(yaml_string "$password")" ;;
+    '      - "127.0.0.1:8082:8080"')
+      printf '      - "%s:%s:8080"\n' "$bind" "$port" ;;
+    *) printf '%s\n' "$line"; continue ;;
+  esac
+  replaced=$((replaced+1))
+done < docker-compose.example.yml > "$tmp"
+(( replaced == 6 )) || fail "Unexpected template format; no configuration written."
+docker compose -f "$tmp" config --quiet || fail "Generated Compose configuration is invalid."
+ln -- "$tmp" docker-compose.yml || fail "Could not create configuration without overwriting."
 rm -f -- "$tmp"
 trap - EXIT
-export GUAC_DATABASE="$db" GUAC_USERNAME="$dbuser" GUAC_PASSWORD="$dbpassword"
-export GUAC_ADMIN_PASSWORD="$password" GUAC_ADMIN_USERNAME="$admin" GUAC_BIND_ADDRESS="$bind" GUAC_PORT="$port"
-if ! docker compose up -d --wait --wait-timeout 120; then
-  fail "Startup failed. Check docker compose logs postgres. Keep the database volume and see README for recovery."
+echo "Created private docker-compose.yml (mode 600)."
+if "$generate_only"; then exit 0; fi
+
+if ! docker compose -f docker-compose.yml up -d --wait --wait-timeout 180; then
+  fail "Startup failed. Keep docker-compose.yml and database volume; inspect docker compose logs postgres."
 fi
 echo "Containers started. Web UI: http://$bind:$port/"
-echo "Keep .env private; it contains the database password."
+echo "After verifying login, clear GUAC_ADMIN_PASSWORD in docker-compose.yml and recreate the stack."
