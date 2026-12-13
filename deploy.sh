@@ -20,15 +20,48 @@ export COMPOSE_DISABLE_ENV_FILE=1
 
 if [[ -e docker-compose.yml || -L docker-compose.yml ]]; then
   [[ -f docker-compose.yml && ! -L docker-compose.yml ]] || fail "Expected a regular docker-compose.yml."
-  # Older generated files use removed root-level bind sources. Refuse to
-  # start them until the user updates the paths; do not rewrite credentials.
-  if grep -Eq '\./(initdb\.sql|set-admin-password\.sh|check-db\.sh|configure-web-port\.sh):' docker-compose.yml; then
-    fail "Legacy bind paths in docker-compose.yml. Update the four host-side paths as described in README.md before starting."
+  # Inspect only service bind-mount sources in Compose's canonical YAML.
+  # The private file may contain path-like text in passwords or comments.
+  # Compose normalizes short/long mount syntax; awk emits only a fixed marker.
+  if ! legacy_mount=$(docker compose -f docker-compose.yml config --format yaml --no-path-resolution |
+    PROJECT_ROOT="$PWD" awk '
+      function check_mount(    path, first) {
+        if (mount_type != "bind") return
+        path = mount_source
+        first = substr(path, 1, 1)
+        if ((first == "\"" || first == sprintf("%c", 39)) &&
+            substr(path, length(path), 1) == first)
+          path = substr(path, 2, length(path) - 2)
+        sub(/^\.\//, "", path)
+        if (index(path, ENVIRON["PROJECT_ROOT"] "/") == 1)
+          path = substr(path, length(ENVIRON["PROJECT_ROOT"]) + 2)
+        if (path == "initdb.sql" || path == "set-admin-password.sh" ||
+            path == "check-db.sh" || path == "configure-web-port.sh") found = 1
+      }
+      /^services:$/ { in_services = 1; next }
+      /^[^ ]/ { check_mount(); in_services = in_volumes = 0; mount_type = mount_source = "" }
+      !in_services { next }
+      /^  [^ ]/ { check_mount(); in_volumes = 0; mount_type = mount_source = ""; next }
+      /^    [^ ]/ {
+        check_mount()
+        mount_type = mount_source = ""
+        in_volumes = ($0 == "    volumes:")
+        next
+      }
+      !in_volumes { next }
+      /^      - / { check_mount(); mount_type = mount_source = "" }
+      /^      - type: / { mount_type = substr($0, 15); next }
+      /^        type: / { mount_type = substr($0, 15); next }
+      /^        source: / { mount_source = substr($0, 17); next }
+      /^      - source: / { mount_source = substr($0, 17); next }
+      END { check_mount(); if (found) print "legacy" }
+    '); then
+    fail "Could not validate existing Compose configuration."
   fi
+  [[ -z "$legacy_mount" ]] || fail "Legacy bind paths in docker-compose.yml. Update the four host-side paths as described in README.md before starting."
   chmod 600 docker-compose.yml
   echo "Using existing docker-compose.yml; not changing credentials or settings."
   if "$generate_only"; then exit 0; fi
-  docker compose -f docker-compose.yml config --quiet
   docker compose -f docker-compose.yml up -d --wait --wait-timeout 180
   echo "Containers started. Check the configured web UI."
   exit 0
