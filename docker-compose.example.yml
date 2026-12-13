@@ -53,9 +53,9 @@ services:
     volumes:
       # Persistent DB data (users, connections and settings). Never delete casually.
       - guacamole-db-data:/var/lib/postgresql/data
-      - ./initdb.sql:/docker-entrypoint-initdb.d/01-initdb.sql:ro
-      - ./set-admin-password.sh:/docker-entrypoint-initdb.d/99-set-admin-password.sh:ro
-      - ./check-db.sh:/usr/local/bin/guac-check-db.sh:ro
+      - ./db/initdb.sql:/docker-entrypoint-initdb.d/01-initdb.sql:ro
+      - ./scripts/set-admin-password.sh:/docker-entrypoint-initdb.d/99-set-admin-password.sh:ro
+      - ./scripts/check-db.sh:/usr/local/bin/guac-check-db.sh:ro
     healthcheck:
       # Wait for real database authentication and initialized admin grants.
       test: ["CMD", "sh", "/usr/local/bin/guac-check-db.sh"]
@@ -100,7 +100,7 @@ services:
     volumes:
       # Upstream startup hook changes Tomcat from 8080 to our standard 3000.
       # Keep this read-only mount; the stock image otherwise listens on 8080.
-      - ./configure-web-port.sh:/opt/guacamole/entrypoint.d/800-configure-web-port.sh:ro
+      - ./scripts/configure-web-port.sh:/opt/guacamole/entrypoint.d/800-configure-web-port.sh:ro
     networks:
       - guacamole-net
 

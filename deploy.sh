@@ -11,6 +11,10 @@ case "${1:-}" in
 esac
 (( $# <= 1 )) || fail "Unexpected arguments."
 docker compose version >/dev/null
+# Bind sources for newly generated Compose files live in these directories.
+for required in db/initdb.sql scripts/set-admin-password.sh scripts/check-db.sh scripts/configure-web-port.sh; do
+  [[ -f "$required" ]] || fail "Missing required project file: $required"
+done
 # The generated YAML is the only configuration. Do not load legacy .env.
 export COMPOSE_DISABLE_ENV_FILE=1
 
