@@ -2,225 +2,143 @@
 
 Apache Guacamole in Docker, prescooped. One script, one scoop, done.
 
-A hardened Docker Compose stack that runs **Apache Guacamole** - a browser-based
-remote desktop gateway. Connect to VNC, RDP, SSH, and telnet machines from any
-browser. No client software on the target. No client software on your laptop.
-Just a URL.
-
-## What is this?
-
-| Piece | What it does |
-|---|---|
-| `guacamole/guacamole:1.6.0` | The web app you log into. Renders remote desktops in your browser. |
-| `guacamole/guacd:1.6.0` | The protocol proxy. Translates Guacamole's protocol into VNC/RDP/SSH. |
-| `postgres:17-alpine` | Stores users, permissions, and connection settings. |
-| `deploy.sh` | One-command setup. Asks 4 questions, brings the stack up. |
-| `initdb.sql` + `set-admin-password.sh` | First-boot DB init. Creates the schema, sets your admin, removes default credentials. |
-
-## Requirements
-
-- **Docker** with the Compose plugin (Docker 20.10+ / Compose v2). Check:
-  ```bash
-  docker --version && docker compose version
-  ```
-- A Linux host (tested on Ubuntu 24.04). Windows/Mac Docker Desktop also work.
-- ~1 GB free RAM for the three containers.
-- Nothing else. No Python, no Node, no Java on the host - it is all in the
-  images.
+Access existing SSH, RDP and VNC servers from your browser using official Guacamole 1.6.0, guacd 1.6.0 and PostgreSQL 17 Alpine images. The target must already provide the remote-access service.
 
 ## Quick start
 
-```bash
-git clone <your-repo-url> guac-in-a-box
-cd guac-in-a-box
-./deploy.sh
-```
-
-`deploy.sh` asks 4 questions, in this order:
-
-| # | Prompt | Default | Notes |
-|---|---|---|---|
-| 1 | Admin username | `guacadmin` | Renames the stock admin at first boot. Pick anything, e.g. `boss`. |
-| 2 | Admin password | *(none)* | Min 12 chars. This same password is also used for PostgreSQL - the DB only listens inside the Docker network, so it never leaks. |
-| 3 | Bind address | `0.0.0.0` | `0.0.0.0` = reachable from your whole LAN. `127.0.0.1` = this machine only. |
-| 4 | Web UI port | `8082` | Change it if the port is taken. |
-
-That's it. Open your browser:
-
-```
-http://<host-ip>:8082/
-```
-
-Login with the username and password from step 1 and 2.
-
-> **No default credentials exist.** If you skip a password or type less than 12 chars, the script aborts instead of starting with a weak one.
-
-## Manual deployment (no script)
-
-Copy the template and edit it:
+Use a current Docker Engine and Compose v2 supporting `up --wait`. The interactive installer targets Linux; about 1 GB free RAM is recommended.
 
 ```bash
-cp .env.example .env
-$EDITOR .env    # set GUAC_ADMIN_PASSWORD and GUAC_PASSWORD
-docker compose up -d
+git clone https://github.com/techroy23/Guac-In-A-Box.git
+cd Guac-In-A-Box
+bash deploy.sh
 ```
 
-Or export the variables:
-
-```bash
-export GUAC_ADMIN_PASSWORD='a-strong-admin-passphrase'
-export GUAC_PASSWORD='a-strong-db-passphrase'
-docker compose up -d
-```
-
-The compose file parses without the env vars (so `docker compose down`, `logs`,
-and `ps` always work). The fail-closed enforcement happens where it matters:
-
-- the **Postgres image** refuses to start without `GUAC_PASSWORD` (it errors out
-  instead of silently using a weak default),
-- **`set-admin-password.sh`** refuses to run without `GUAC_ADMIN_PASSWORD` and
-  aborts the DB init.
-
-So a missing password can never produce a default-credential stack.
-
-## All variables
-
-| Variable | Default | Controls |
+| Prompt | Default | What to choose |
 |---|---|---|
-| `GUAC_ADMIN_PASSWORD` | *(required)* | Initial admin password. Min 12 chars. Applied at first DB init. |
-| `GUAC_PASSWORD` | *(required)* | PostgreSQL password. Min 12 chars. `deploy.sh` reuses the admin password here. |
-| `GUAC_ADMIN_USERNAME` | `guacadmin` | Initial admin username. Renames the stock user at first boot. |
-| `GUAC_DATABASE` | `guacamole_db` | PostgreSQL database name. |
-| `GUAC_USERNAME` | `guacamole_user` | PostgreSQL application user. |
-| `GUAC_PORT` | `8082` | Host port for the web UI. |
-| `GUAC_BIND_ADDRESS` | `0.0.0.0` | Interface the web UI binds to. |
-| `WEBAPP_CONTEXT` | `ROOT` | URL path. `ROOT` serves at `http://host:8082/`. Set to `guacamole` to restore `/guacamole/`. |
+| Admin username | guacadmin | Your chosen login |
+| Admin password | Required | Strong, unique password, at least 12 characters |
+| Bind address | 127.0.0.1 | Host-only, or an explicit LAN IPv4 address |
+| Host port | 8082 | Change if already occupied |
 
-## How it works
+The installer generates a separate random database password, then creates **docker-compose.yml**, with comments retained and mode 600. No .env is required. Open http://127.0.0.1:8082/ on the Docker host, or use your configured address. For remote access, use a trusted HTTPS reverse proxy.
 
-```
-+----------------+        +------------------+        +-----------------+
-|                |  HTTP  |                  |  TCP   |                 |
-|   browser      | -----> |  guacamole       | -----> |  guacd          |
-|   (you)        |  :8082 |  web app         |  :4822 |  protocol proxy |
-+----------------+        +------------------+        +-----------------+
-                                    |
-                                    | TCP :5432 (auth + config)
-                                    v
-                          +------------------+
-                          |  postgres        |
-                          |  guacamole-db    |
-                          +------------------+
-```
+Run `bash deploy.sh --generate-only` to create the configuration without starting containers. Running the installer again uses your existing Compose file without changing credentials.
 
-- The browser talks to `guacamole` over HTTP/WebSocket.
-- `guacamole` asks `postgres` who you are and what connections exist.
-- `guacamole` asks `guacd` to open the actual VNC/RDP/SSH session to your target
-  machine. The pixels stream back to your browser.
-
-`guacd` is **not exposed** on a host port. It performs no authentication and
-should stay inside the Docker network.
-
-## First boot (how the admin gets created)
-
-Postgres auto-initializes the schema the first time the data volume is empty:
-
-1. `initdb.sql` - stock Apache Guacamole schema, creates the default `guacadmin`
-   user.
-2. `set-admin-password.sh` - sets `GUAC_ADMIN_PASSWORD` on that user and renames
-   it to `GUAC_ADMIN_USERNAME` if you chose a custom name.
-
-This only runs **once**. If you already have a `guacadmin` login lying around
-from a previous attempt, the stack keeps using the old data.
-
-To force a fresh re-init (destroys all users and connections):
+## Manual setup
 
 ```bash
-docker compose down -v && docker compose up -d
+umask 077
+cp -n docker-compose.example.yml docker-compose.yml
+chmod 600 docker-compose.yml
+${EDITOR:-nano} docker-compose.yml
+docker compose up -d --wait
 ```
 
-> ⚠️ **This deletes ALL data** in the Guacamole database: users, permissions,
-> saved connections, settings. Back up first (see below).
+Set the database password and initial administrator password to distinct strong values before first boot. The DB name, user and password are defined once in the postgres service; YAML anchors automatically reuse them in the web service. Keep the aliases intact.
 
-## Adding your first connection
+All customization lives in the generated Compose file: port, bind IP, database settings, admin name, optional MFA, URL context, and trusted reverse proxy settings. Read the comments next to each option.
 
-1. Log in to the web UI.
-2. Click the top-right menu (hamburger) -> **Settings** -> **Connections**.
-3. Click **New Connection**.
-4. Give it a name, pick the protocol (VNC / RDP / SSH).
-5. Enter the target host and port, plus credentials if needed.
-6. Save, then click the connection tile to launch the session.
+In double-quoted YAML values, represent a literal dollar sign as `$$`, a backslash as `\\` and a double quote as `\"`. The installer handles these automatically. See [Compose interpolation](https://docs.docker.com/reference/compose-file/interpolation/).
 
-## Security notes
+**Never commit or share your real docker-compose.yml.** It contains credentials and is Git-ignored. Do not use `git add -f`. The public example has empty passwords.
 
-- **No default passwords.** The stock `guacadmin`/`guacadmin` login is replaced
-  at first boot. The DB password is generated from your admin password and only
-  exists inside the Docker network.
-- **Fail-closed where it counts.** Postgres refuses to start without a
-  password, and the init script refuses to run without `GUAC_ADMIN_PASSWORD`.
-  No silent defaults.
-- **Min 12-char passwords**, enforced in `deploy.sh` and the init script.
-- **Custom admin username** removes the well-known `guacadmin` login name.
-  Permission grants survive the rename (they are keyed by internal id, not
-  name).
-- **LAN-bound by default.** `GUAC_BIND_ADDRESS=0.0.0.0` makes it reachable from
-  your LAN. For loopback only, set `127.0.0.1`.
-- **No HTTPS inside the stack.** The web UI speaks plain HTTP. Fine on a trusted
-  LAN. For anything beyond that, put a TLS reverse proxy (Caddy, nginx, or
-  Cloudflare Tunnel) in front and set `GUAC_BIND_ADDRESS=127.0.0.1` so only the
-  proxy can reach it.
+After successful first login, set only `GUAC_ADMIN_PASSWORD: ""` in your private Compose file, then run `docker compose up -d --wait` to remove the initial password from the recreated database container environment. Keep the DB password unchanged. Docker administrators can inspect container environments.
 
-## Back up and restore
+## Existing installations — migrate carefully
 
-Back up (the DB holds everything):
+Before updating an older checkout, back up the database, your existing Compose file, and any .env or deployment settings privately outside the repository. Record the exact Compose project name (see `docker compose ls`), existing volume, database name, user, original database password, bind IP and port. Older deploy.sh versions reused the initial admin password for PostgreSQL; use that original DB password, not a subsequently changed web login password.
+
+Stop the old web service before upgrading, especially if default credentials may still be active. Pull the new code. The old tracked Compose file is replaced by the example template in this release; do not force a checkout over local customizations.
+
+Copy the new example to docker-compose.yml manually, protect it with chmod 600, and enter your original DB settings at the anchors. Leave GUAC_ADMIN_PASSWORD empty for a successfully initialized existing database. Restore other customizations, keep the volume mapping, and use the exact same project name (the same checkout directory by default; if customized, add top-level `name:` with the original project name or use `docker compose -p OLD_NAME` consistently). Verify that the intended existing volume will be used before starting. Archive the legacy .env privately outside the repository once its settings are migrated; Compose may automatically load .env even when the stack no longer references it.
 
 ```bash
-docker compose exec postgres pg_dump -U guacamole_user guacamole_db > guac-backup.sql
+docker compose config --quiet
+docker compose pull
+docker compose up -d --wait
 ```
 
-Restore into a fresh stack:
+No automatic password rotation, database role migration, or volume deletion occurs. The interactive installer refuses to generate a fresh configuration if it detects an old Guacamole volume or legacy .env. This guard is intentionally conservative.
+
+## First boot and troubleshooting
+
+The PostgreSQL image initializes only an empty data directory. The unmodified Apache 1.6.0 schema is loaded first, then your selected administrator and grants are created in a single transaction using the documented hash format. No stock account is seeded.
+
+The database health check verifies network authentication, user and admin tables, and rejects the exact stock password hash. This is a startup guard, not a general password-strength detector; Compose does not stop an already-running web app when its dependency becomes unhealthy.
 
 ```bash
-docker compose up -d            # first boot, let it create the schema
-docker compose exec -T postgres psql -U guacamole_user guacamole_db < guac-backup.sql
+docker compose ps
+docker compose logs postgres
+docker compose logs guacamole
+docker compose logs guacd
 ```
 
-## Update the stack
+If initialization fails after PostgreSQL creates its directory, init scripts are not automatically rerun. For an explicitly confirmed disposable empty test database only, `docker compose down -v` removes it; correct passwords in docker-compose.yml before retrying. **Never delete a volume containing data you need.** Back up and repair uncertain or existing installations offline.
 
-```bash
-docker compose pull && docker compose up -d
-```
-
-Images are pinned to `1.6.0` for reproducibility. Bump the tags in
-`docker-compose.yml` when you want a newer release.
-
-## Troubleshooting
-
-| Symptom | Cause / fix |
+| Symptom | What to check |
 |---|---|
-| `GUAC_PASSWORD must be set` error | This only appears if you use an old compose version. The current stack enforces missing passwords at the container level (Postgres refuses to start). Use `./deploy.sh` or copy `.env.example` to `.env`. |
-| Login rejected with the correct password | The DB volume was initialized earlier with different credentials. Reset it: `docker compose down -v && docker compose up -d`. |
-| `password authentication failed for user "guacamole_user"` in guacamole logs | Guacamole is pointing at the wrong database, usually because another container on the host is named `postgres`. The compose file uses `POSTGRESQL_HOSTNAME: guacamole-db` on purpose - do not change it back to `postgres`. |
-| UI not reachable from another machine | Check the bind address: `docker compose port guacamole 8080`. If it says `127.0.0.1:8082`, set `GUAC_BIND_ADDRESS=0.0.0.0` and redeploy. |
-| Port already in use | `docker compose ps` to see what owns `:8082`, then pick another port: `GUAC_PORT=8083 ./deploy.sh`. |
-| App loads but sessions fail to start | `docker compose logs guacd` - usually a target-side issue (wrong port, credentials, or the target blocks the connection). |
-| Want the `/guacamole` path back | Set `WEBAPP_CONTEXT=guacamole` on the guacamole service. |
+| Database unhealthy | Original DB password, initialization logs and existing volume |
+| Login rejected | Initial admin settings never reset existing accounts |
+| UI not reachable | Host binding, port, firewall and reverse proxy |
+| Port conflict | Edit host port in the ports mapping, not container port 8080 |
+| Sessions fail | guacd logs and target service, credentials and connectivity |
+| Want /guacamole/ instead of / | Set WEBAPP_CONTEXT to guacamole |
 
-## Project layout
+## Security and architecture
 
+Browser → trusted HTTPS reverse proxy → Guacamole → guacd → target. Guacamole also connects to PostgreSQL for authentication and configuration.
+
+- Keep the dedicated Docker bridge. guacd is unauthenticated; neither it nor PostgreSQL should publish host ports.
+- Loopback is the default. Docker versions older than 28 have a localhost publishing caveat for hosts on the same L2 segment. Use a current Docker Engine and appropriate firewall rules.
+- A containerized reverse proxy cannot access the host via its own loopback. Configure a restricted reachable address or network path. Do not expose plain HTTP directly to the internet.
+- Enable optional MFA with TOTP_ENABLED: "true". Enable REMOTE_IP_VALVE_ENABLED only behind trusted proxies and restrict PROXY_ALLOWED_IPS_REGEX to their addresses. See [Apache Docker documentation](https://guacamole.apache.org/doc/gug/guacamole-docker.html).
+- The dedicated PostgreSQL role follows the upstream deployment pattern for compatibility. Do not share the database with other apps.
+- Logs rotate at 10 MB, up to three files per container.
+
+## Adding a connection
+
+Log in, open Settings → Connections → New Connection, choose SSH/RDP/VNC, specify the target hostname, port and required credentials, then save and launch.
+
+## Backup and restore
+
+Protect your private Compose file separately, and back up the database:
+
+```bash
+umask 077
+docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > guac-backup.dump
 ```
-.
-+-- .env.example              # all tunables, copy to .env for manual deploys
-+-- .gitignore                # keeps .env (and secrets) out of git
-+-- README.md
-+-- deploy.sh                 # one-command setup with prompts + validation
-+-- docker-compose.yml        # the stack definition
-+-- initdb.sql                # stock Apache Guacamole schema (do not edit)
-+-- set-admin-password.sh     # first-boot: set admin password + rename user
+
+To restore a custom-format dump into the dedicated Guacamole database, first verify a separate backup and stop the web service. The command replaces dumped objects and data in one transaction:
+
+```bash
+docker compose stop guacamole
+docker compose exec -T postgres sh -c 'pg_restore --clean --if-exists --single-transaction --exit-on-error --no-owner --no-privileges -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < guac-backup.dump
 ```
+
+Only after successful restore, run `docker compose up -d --wait`. Older plain SQL dumps require restoration into an empty database with psql and ON_ERROR_STOP.
+
+## Updates
+
+```bash
+docker compose pull
+docker compose up -d --wait
+```
+
+Your private Compose file will not be overwritten by git pull. Review changes to the public example and manually apply relevant improvements to your private copy. Keep both Guacamole image tags in sync and follow upstream database schema migration guidance when changing versions.
+
+## Project files
+
+- docker-compose.example.yml: tracked, commented configuration template
+- docker-compose.yml: generated private configuration (not tracked)
+- deploy.sh: interactive setup
+- initdb.sql: unmodified Apache 1.6.0 schema, no default-account seed
+- set-admin-password.sh: first-boot admin creation
+- check-db.sh: database health check
+- tests/deployment.sh: integration tests for disposable Docker hosts only
+
+GitHub Actions runs regression tests on pull requests; no images are published.
 
 ## License and credits
 
-- Apache Guacamole - Apache License 2.0. See https://guacamole.apache.org
-- `initdb.sql` is the stock schema from the upstream
-  `guacamole-auth-jdbc` PostgreSQL extension.
+Apache Guacamole is licensed under Apache License 2.0. The upstream PostgreSQL schema retains its Apache license header. See https://guacamole.apache.org.

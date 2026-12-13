@@ -1,12 +1,11 @@
-# Never commit real secrets
-.env
-.env.local
-*.env
-!*.env.example
-
-# Docker / compose
+# Private local configuration and credentials — never force-add these.
+docker-compose.yml
 docker-compose.override.yml
-
-# OS junk
+.docker-compose.tmp.*
+.env
+.env.*
+*.env
+*.dump
+guac-backup*.sql
 .DS_Store
 Thumbs.db

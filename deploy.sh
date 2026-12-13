@@ -1,74 +1,126 @@
 #!/bin/bash
-set -e
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+fail() { printf 'ERROR: %s\n' "$1" >&2; exit 1; }
 
-DIR="$(cd "$(dirname "$0")" && pwd)"
-cd "$DIR"
+generate_only=false
+case "${1:-}" in
+  "") ;;
+  --generate-only) generate_only=true ;;
+  *) fail "Usage: bash deploy.sh [--generate-only]" ;;
+esac
+(( $# <= 1 )) || fail "Unexpected arguments."
+docker compose version >/dev/null
+# The generated YAML is the only configuration. Do not load legacy .env.
+export COMPOSE_DISABLE_ENV_FILE=1
 
-MIN_PASSWORD_LENGTH=12
-DEFAULT_PORT=8082
-DEFAULT_BIND=0.0.0.0
+if [[ -e docker-compose.yml || -L docker-compose.yml ]]; then
+  [[ -f docker-compose.yml && ! -L docker-compose.yml ]] || fail "Expected a regular docker-compose.yml."
+  chmod 600 docker-compose.yml
+  echo "Using existing docker-compose.yml; not changing credentials or settings."
+  if "$generate_only"; then exit 0; fi
+  docker compose -f docker-compose.yml config --quiet
+  docker compose -f docker-compose.yml up -d --wait --wait-timeout 180
+  echo "Containers started. Check the configured web UI."
+  exit 0
+fi
 
-fail() {
-  echo "ERROR: $1" >&2
-  exit 1
+# Never generate new database credentials for an existing installation.
+# Conservative check covers custom Compose project names too.
+existing=$(docker volume ls --filter label=com.docker.compose.volume=guacamole-db-data --format '{{.Name}}')
+[[ -z "$existing" ]] || fail "Existing Guacamole volume detected. Follow README migration instructions using ORIGINAL database credentials."
+[[ ! -e .env && ! -L .env ]] || fail "Legacy .env detected. Follow README migration instructions; it will not be sourced or deleted."
+[[ -z "${GUAC_PASSWORD:-}" ]] || fail "For a custom DB password, configure the Compose template manually."
+
+admin=${GUAC_ADMIN_USERNAME:-}
+if [[ -z "$admin" ]]; then
+  read -rp 'Guacamole admin username [guacadmin]: ' admin
+  admin=${admin:-guacadmin}
+fi
+[[ "$admin" =~ ^[A-Za-z0-9_.-]{1,64}$ ]] || fail "Invalid administrator username."
+password=${GUAC_ADMIN_PASSWORD:-}
+if [[ -z "$password" ]]; then
+  IFS= read -rsp 'Guacamole admin password (min 12 chars): ' password
+  echo
+fi
+(( ${#password} >= 12 )) || fail "Administrator password must be at least 12 characters."
+[[ ! "$password" =~ [[:cntrl:]] ]] || fail "Control characters are not supported in passwords."
+
+bind=${GUAC_BIND_ADDRESS:-}
+if [[ -z "$bind" ]]; then
+  read -rp 'Bind IPv4 address [127.0.0.1]: ' bind
+  bind=${bind:-127.0.0.1}
+fi
+[[ "$bind" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || fail "Enter an IPv4 address; configure other address types manually."
+IFS=. read -r a b c d <<< "$bind"
+for octet in "$a" "$b" "$c" "$d"; do
+  (( 10#$octet <= 255 )) || fail "Invalid IPv4 address."
+done
+bind=$((10#$a)).$((10#$b)).$((10#$c)).$((10#$d))
+port=${GUAC_PORT:-}
+if [[ -z "$port" ]]; then
+  read -rp 'Web UI port [8082]: ' port
+  port=${port:-8082}
+fi
+[[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || fail "Invalid port."
+port=$((10#$port))
+db=${GUAC_DATABASE:-guacamole_db}
+dbuser=${GUAC_USERNAME:-guacamole_user}
+[[ "$db" =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ && "$dbuser" =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ ]] || fail "Invalid database name or user; configure manually."
+dbpassword=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+[[ "$dbpassword" =~ ^[a-f0-9]{64}$ && "$dbpassword" != "$password" ]] || fail "Could not generate a distinct database password."
+
+# Escape double-quoted YAML and Compose's dollar interpolation independently.
+# A character loop avoids sed replacement and shell expansion of user input.
+yaml_string() {
+  local value="$1" ch i
+  printf '"'
+  for ((i=0; i<${#value}; i++)); do
+    ch=${value:i:1}
+    case "$ch" in
+      '\') printf '%s' '\\' ;;
+      '"') printf '%s' '\"' ;;
+      '$') printf '%s' '$$' ;;
+      *) printf '%s' "$ch" ;;
+    esac
+  done
+  printf '"'
 }
 
-require_strong_password() {
-  local label="$1"
-  local value="$2"
-  if [ ${#value} -lt "$MIN_PASSWORD_LENGTH" ]; then
-    fail "$label must be at least $MIN_PASSWORD_LENGTH characters (got ${#value})."
-  fi
-}
+# Render only known template lines, retaining every explanatory comment.
+# Validate before publishing; never print the resolved configuration.
+umask 077
+tmp=$(mktemp .docker-compose.tmp.XXXXXX)
+trap 'rm -f -- "$tmp"' EXIT
+replaced=0
+while IFS= read -r line || [[ -n "$line" ]]; do
+  case "$line" in
+    '      POSTGRES_DB: &db-name "guacamole_db"')
+      printf '      POSTGRES_DB: &db-name %s\n' "$(yaml_string "$db")" ;;
+    '      POSTGRES_USER: &db-user "guacamole_user"')
+      printf '      POSTGRES_USER: &db-user %s\n' "$(yaml_string "$dbuser")" ;;
+    '      POSTGRES_PASSWORD: &db-password ""')
+      printf '      POSTGRES_PASSWORD: &db-password %s\n' "$(yaml_string "$dbpassword")" ;;
+    '      GUAC_ADMIN_USERNAME: "guacadmin"')
+      printf '      GUAC_ADMIN_USERNAME: %s\n' "$(yaml_string "$admin")" ;;
+    '      GUAC_ADMIN_PASSWORD: ""')
+      printf '      GUAC_ADMIN_PASSWORD: %s\n' "$(yaml_string "$password")" ;;
+    '      - "127.0.0.1:8082:8080"')
+      printf '      - "%s:%s:8080"\n' "$bind" "$port" ;;
+    *) printf '%s\n' "$line"; continue ;;
+  esac
+  replaced=$((replaced+1))
+done < docker-compose.example.yml > "$tmp"
+(( replaced == 6 )) || fail "Unexpected template format; no configuration written."
+docker compose -f "$tmp" config --quiet || fail "Generated Compose configuration is invalid."
+ln -- "$tmp" docker-compose.yml || fail "Could not create configuration without overwriting."
+rm -f -- "$tmp"
+trap - EXIT
+echo "Created private docker-compose.yml (mode 600)."
+if "$generate_only"; then exit 0; fi
 
-# 1) Admin username (default: stock 'guacadmin'; rename applied by set-admin-password.sh)
-if [ -n "$GUAC_ADMIN_USERNAME" ]; then
-  ADMIN_USERNAME="$GUAC_ADMIN_USERNAME"
-else
-  read -rp "Guacamole admin username [guacadmin]: " ADMIN_USERNAME
-  ADMIN_USERNAME="${ADMIN_USERNAME:-guacadmin}"
+if ! docker compose -f docker-compose.yml up -d --wait --wait-timeout 180; then
+  fail "Startup failed. Keep docker-compose.yml and database volume; inspect docker compose logs postgres."
 fi
-if ! [[ "$ADMIN_USERNAME" =~ ^[A-Za-z0-9_.-]{1,64}$ ]]; then
-  fail "Invalid admin username '$ADMIN_USERNAME' (allowed: A-Z a-z 0-9 _ . -)."
-fi
-export GUAC_ADMIN_USERNAME="$ADMIN_USERNAME"
-
-# 2) Admin password. PostgreSQL reuses the same password - the database is only
-#    reachable inside the Docker network, so it does not leak externally.
-if [ -n "$GUAC_ADMIN_PASSWORD" ]; then
-  ADMIN_PW="$GUAC_ADMIN_PASSWORD"
-else
-  read -rsp "Guacamole admin password (min ${MIN_PASSWORD_LENGTH} chars): " ADMIN_PW
-  echo ""
-fi
-require_strong_password "Guacamole admin password" "$ADMIN_PW"
-export GUAC_ADMIN_PASSWORD="$ADMIN_PW"
-export GUAC_PASSWORD="$ADMIN_PW"
-
-# 3) Bind address (default: 0.0.0.0 - all interfaces, for LAN access)
-if [ -n "$GUAC_BIND_ADDRESS" ]; then
-  BIND_ADDRESS="$GUAC_BIND_ADDRESS"
-else
-  read -rp "Bind address [${DEFAULT_BIND}]: " BIND_ADDRESS
-  BIND_ADDRESS="${BIND_ADDRESS:-$DEFAULT_BIND}"
-fi
-export GUAC_BIND_ADDRESS="$BIND_ADDRESS"
-
-# 4) Web UI port (default: 8082)
-if [ -n "$GUAC_PORT" ]; then
-  PORT="$GUAC_PORT"
-else
-  read -rp "Web UI port [${DEFAULT_PORT}]: " PORT
-  PORT="${PORT:-$DEFAULT_PORT}"
-fi
-if ! [[ "$PORT" =~ ^[0-9]+$ ]] || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
-  fail "Invalid port '$PORT' (must be 1-65535)."
-fi
-export GUAC_PORT="$PORT"
-
-echo ""
-echo "Starting Guacamole..."
-docker compose up -d
-
-echo ""
-echo "Guacamole web UI: http://${GUAC_BIND_ADDRESS}:${GUAC_PORT}"
+echo "Containers started. Web UI: http://$bind:$port/"
+echo "After verifying login, clear GUAC_ADMIN_PASSWORD in docker-compose.yml and recreate the stack."
