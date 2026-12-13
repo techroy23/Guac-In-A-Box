@@ -8,7 +8,7 @@ if docker ps -a --format '{{.Names}}' | grep -Ex 'guacd|guacamole|guacamole-db';
   echo "Refusing to run against an existing Guacamole container." >&2
   exit 1
 fi
-export COMPOSE_PROJECT_NAME=guac-regression-test-$
+export COMPOSE_PROJECT_NAME=guac-regression-test-${BASHPID}
 export TOTP_ENABLED=false WEBAPP_CONTEXT=ROOT REMOTE_IP_VALVE_ENABLED=false
 export GUAC_DATABASE=guacamole_db GUAC_USERNAME=guacamole_user
 export GUAC_PASSWORD=test-db-password-unique-2026
