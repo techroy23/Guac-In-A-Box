@@ -8,7 +8,8 @@ if docker ps -a --format '{{.Names}}' | grep -Ex 'guacd|guacamole|guacamole-db';
   echo "Refusing to run against an existing Guacamole container." >&2
   exit 1
 fi
-export COMPOSE_PROJECT_NAME=guac-regression-test
+export COMPOSE_PROJECT_NAME=guac-regression-test-$
+export TOTP_ENABLED=false WEBAPP_CONTEXT=ROOT REMOTE_IP_VALVE_ENABLED=false
 export GUAC_DATABASE=guacamole_db GUAC_USERNAME=guacamole_user
 export GUAC_PASSWORD=test-db-password-unique-2026
 export GUAC_ADMIN_USERNAME=test_admin GUAC_ADMIN_PASSWORD=
@@ -41,7 +42,17 @@ done
 if curl -fsS -d 'username=guacadmin&password=guacadmin' http://127.0.0.1:18082/api/tokens >/dev/null 2>&1; then
   echo "ERROR: default account authenticated" >&2; exit 1
 fi
+if docker compose exec -T -e POSTGRES_PASSWORD=invalid-password postgres sh /usr/local/bin/guac-check-db.sh; then
+  echo "ERROR: healthcheck accepted incorrect DB password" >&2; exit 1
+fi
 docker compose down
-unset GUAC_ADMIN_PASSWORD
+export GUAC_ADMIN_PASSWORD=
 docker compose up -d --wait --wait-timeout 180
-echo "Existing volume restarted without initial admin password."
+for i in $(seq 1 60); do
+  if curl -fsS --data-urlencode "username=$GUAC_ADMIN_USERNAME" --data-urlencode "password=test-admin-password-unique-2026" http://127.0.0.1:18082/api/tokens >/dev/null 2>&1; then
+    echo "Existing volume restarted and original credentials still work."
+    break
+  fi
+  if [ "$i" = 60 ]; then echo "Login after recreation failed" >&2; exit 1; fi
+  sleep 2
+done
