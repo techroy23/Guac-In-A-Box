@@ -2,7 +2,7 @@
 # Disposable clean Docker host only. Never run on production.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-for f in deploy.sh scripts/set-admin-password.sh scripts/configure-web-port.sh; do bash -n "$f"; done
+for f in deploy.sh scripts/set-admin-password.sh scripts/configure-web-port.sh scripts/clear-admin-password.sh; do bash -n "$f"; done
 sh -n scripts/check-db.sh
 # Verify the organized layout has no legacy root files or links.
 for old in initdb.sql set-admin-password.sh check-db.sh configure-web-port.sh; do
@@ -95,9 +95,38 @@ fi
 if docker compose exec -T -e POSTGRES_PASSWORD=invalid-password postgres sh /usr/local/bin/guac-check-db.sh; then
   echo "ERROR: healthcheck accepted incorrect DB password" >&2; exit 1
 fi
+# Simulate an unavailable login API without waiting through all retries.
+# This must not change the file, password environment or running database.
+mock_dir=$(mktemp -d)
+printf '#!/bin/sh\nexit 22\n' > "$mock_dir/curl"
+printf '#!/bin/sh\nexit 0\n' > "$mock_dir/sleep"
+chmod 700 "$mock_dir/curl" "$mock_dir/sleep"
+failure_db_id=$(docker compose ps -q postgres)
+if PATH="$mock_dir:$PATH" bash deploy.sh --clear-admin-password > .docker-compose.tmp.message 2>&1; then
+  rm -rf -- "$mock_dir"
+  echo "ERROR: cleanup succeeded without login" >&2; exit 1
+fi
+rm -rf -- "$mock_dir"
+grep -q "Login could not be verified" .docker-compose.tmp.message
+rm -f .docker-compose.tmp.message
+test "$(sha256sum docker-compose.yml)" = "$before"
+test "$failure_db_id" = "$(docker compose ps -q postgres)"
+test "$(docker compose exec -T postgres printenv GUAC_ADMIN_PASSWORD)" = "$GUAC_ADMIN_PASSWORD"
+# Explicit cleanup for an existing running generated configuration.
+old_db_id=$(docker compose ps -q postgres)
+old_web_id=$(docker compose ps -q guacamole)
+bash deploy.sh --clear-admin-password
+grep -Fxq '      GUAC_ADMIN_PASSWORD: ""' docker-compose.yml
+test -z "$(docker compose exec -T postgres printenv GUAC_ADMIN_PASSWORD)"
+test "$dbpass" = "$(docker compose exec -T postgres printenv POSTGRES_PASSWORD)"
+test "$old_db_id" != "$(docker compose ps -q postgres)"
+test "$old_web_id" = "$(docker compose ps -q guacamole)"
+login
+# Repeating cleanup must be a no-op, not another database restart.
+clean_db_id=$(docker compose ps -q postgres)
+bash deploy.sh --clear-admin-password
+test "$clean_db_id" = "$(docker compose ps -q postgres)"
 docker compose down
-# Clear initial password after setup, then recreate using persisted YAML only.
-sed -i 's/^      GUAC_ADMIN_PASSWORD: .*/      GUAC_ADMIN_PASSWORD: ""/' docker-compose.yml
 docker compose up -d --wait --wait-timeout 180
 test "$dbpass" = "$(docker compose exec -T postgres printenv POSTGRES_PASSWORD)"
 login
@@ -105,4 +134,11 @@ login
 # mounted bytes explicitly in addition to the healthcheck and live login.
 test "$(sha256sum db/initdb.sql | cut -d' ' -f1)" = "$(docker compose exec -T postgres sha256sum /docker-entrypoint-initdb.d/01-initdb.sql | cut -d' ' -f1)"
 test "$(sha256sum scripts/set-admin-password.sh | cut -d' ' -f1)" = "$(docker compose exec -T postgres sha256sum /docker-entrypoint-initdb.d/99-set-admin-password.sh | cut -d' ' -f1)"
-echo "Installer, escaping, failed initialization, authentication, persistence and organized bind paths passed."
+# Fresh full installation must perform cleanup itself.
+docker compose down -v
+rm docker-compose.yml
+bash deploy.sh
+grep -Fxq '      GUAC_ADMIN_PASSWORD: ""' docker-compose.yml
+test -z "$(docker compose exec -T postgres printenv GUAC_ADMIN_PASSWORD)"
+login
+echo "Installer, automatic and explicit password cleanup, authentication and persistence passed."

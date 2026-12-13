@@ -6,7 +6,7 @@ Access existing SSH, RDP and VNC servers from your browser using official Guacam
 
 ## Quick start
 
-Use a current Docker Engine and Compose v2 supporting `up --wait`. The interactive installer targets Linux; about 1 GB free RAM is recommended.
+Use a current Docker Engine and Compose v2 supporting `up --wait`. The interactive installer targets Linux, requires curl for automatic login verification, and recommends about 1 GB free RAM.
 
 ```bash
 git clone https://github.com/techroy23/Guac-In-A-Box.git
@@ -21,9 +21,9 @@ bash deploy.sh
 | Bind address | 127.0.0.1 | Host-only, or an explicit LAN IPv4 address |
 | Host port | 3000 | Change if already occupied |
 
-The installer generates a separate random database password, then creates **docker-compose.yml**, with comments retained and mode 600. No .env is required. Open http://127.0.0.1:3000/ on the Docker host, or use your configured address. For remote access, use a trusted HTTPS reverse proxy.
+The installer generates a separate random database password, then creates **docker-compose.yml**, with comments retained and mode 600. No .env is required. On a fresh full installation, the installer verifies the administrator through the local Guacamole API, clears the bootstrap password from the private Compose file, recreates only PostgreSQL using the existing volume, and verifies login again. Open http://127.0.0.1:3000/ on the Docker host, or use your configured address. For remote access, use a trusted HTTPS reverse proxy.
 
-Run `bash deploy.sh --generate-only` to create the configuration without starting containers. Running the installer again uses your existing Compose file without changing credentials.
+Run `bash deploy.sh --generate-only` to create the configuration without starting containers. Running the installer again uses your existing Compose file without changing credentials. For an already-running installation created by the installer, run `bash deploy.sh --clear-admin-password` to verify login and clear the bootstrap password without restarting the web container. This supports the generated IPv4 port mapping and ROOT web context.
 
 ## Manual setup
 
@@ -43,7 +43,7 @@ In double-quoted YAML values, represent a literal dollar sign as `$$`, a backsla
 
 **Never commit or share your real docker-compose.yml.** It contains credentials and is Git-ignored. Do not use `git add -f`. The public example has empty passwords.
 
-After successful first login, set only `GUAC_ADMIN_PASSWORD: ""` in your private Compose file, then run `docker compose up -d --wait` to remove the initial password from the recreated database container environment. Keep the DB password unchanged. Docker administrators can inspect container environments.
+For manual setup or a custom configuration, after successful first login, set only `GUAC_ADMIN_PASSWORD: ""` in your private Compose file, then run `docker compose up -d --wait` to remove the initial password from the recreated database container environment. Keep the DB password unchanged. Docker administrators can inspect container environments. Automatic cleanup never deletes a volume or rotates the database or administrator password. If initial login verification fails, the installer leaves the password and stack intact and reports the failure. The database recreation can briefly interrupt access. Removing the value is not secure erasure of old backups, logs or filesystem history.
 
 ## Existing installations — migrate carefully
 
@@ -148,6 +148,7 @@ Only change the web-port hook path if it already exists in your Compose file. Th
 - db/initdb.sql: unmodified Apache 1.6.0 schema, no default-account seed
 - scripts/set-admin-password.sh: first-boot admin creation
 - scripts/check-db.sh: database health check
+- scripts/clear-admin-password.sh: verified one-time password cleanup
 - scripts/configure-web-port.sh: startup hook sets Tomcat HTTP listener to 3000
 - tests/deployment.sh: integration tests for disposable Docker hosts only
 

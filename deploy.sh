@@ -3,11 +3,33 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 fail() { printf 'ERROR: %s\n' "$1" >&2; exit 1; }
 
+# Escape double-quoted YAML and Compose's dollar interpolation independently.
+# A character loop avoids sed replacement and shell expansion of user input.
+yaml_string() {
+  local value="$1" ch i
+  printf '"'
+  for ((i=0; i<${#value}; i++)); do
+    ch=${value:i:1}
+    case "$ch" in
+      '\') printf '%s' '\\' ;;
+      '"') printf '%s' '\"' ;;
+      '$') printf '%s' '$$' ;;
+      *) printf '%s' "$ch" ;;
+    esac
+  done
+  printf '"'
+}
+
+# Load automatic bootstrap-password cleanup helpers.
+source scripts/clear-admin-password.sh
+
 generate_only=false
+clear_only=false
 case "${1:-}" in
   "") ;;
   --generate-only) generate_only=true ;;
-  *) fail "Usage: bash deploy.sh [--generate-only]" ;;
+  --clear-admin-password) clear_only=true ;;
+  *) fail "Usage: bash deploy.sh [--generate-only | --clear-admin-password]" ;;
 esac
 (( $# <= 1 )) || fail "Unexpected arguments."
 docker compose version >/dev/null
@@ -60,11 +82,20 @@ if [[ -e docker-compose.yml || -L docker-compose.yml ]]; then
   fi
   [[ -z "$legacy_mount" ]] || fail "Legacy bind paths in docker-compose.yml. Update the four host-side paths as described in README.md before starting."
   chmod 600 docker-compose.yml
+  if "$clear_only"; then
+    clear_initial_password
+    exit 0
+  fi
   echo "Using existing docker-compose.yml; not changing credentials or settings."
   if "$generate_only"; then exit 0; fi
   docker compose -f docker-compose.yml up -d --wait --wait-timeout 180
   echo "Containers started. Check the configured web UI."
   exit 0
+fi
+
+if "$clear_only"; then fail "No existing docker-compose.yml to clean."; fi
+if ! "$generate_only"; then
+  command -v curl >/dev/null || fail "Install curl for automatic administrator login verification, or use --generate-only for manual setup."
 fi
 
 # Never generate new database credentials for an existing installation.
@@ -112,23 +143,6 @@ dbuser=${GUAC_USERNAME:-guacamole_user}
 dbpassword=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 [[ "$dbpassword" =~ ^[a-f0-9]{64}$ && "$dbpassword" != "$password" ]] || fail "Could not generate a distinct database password."
 
-# Escape double-quoted YAML and Compose's dollar interpolation independently.
-# A character loop avoids sed replacement and shell expansion of user input.
-yaml_string() {
-  local value="$1" ch i
-  printf '"'
-  for ((i=0; i<${#value}; i++)); do
-    ch=${value:i:1}
-    case "$ch" in
-      '\') printf '%s' '\\' ;;
-      '"') printf '%s' '\"' ;;
-      '$') printf '%s' '$$' ;;
-      *) printf '%s' "$ch" ;;
-    esac
-  done
-  printf '"'
-}
-
 # Render only known template lines, retaining every explanatory comment.
 # Validate before publishing; never print the resolved configuration.
 umask 077
@@ -165,4 +179,4 @@ if ! docker compose -f docker-compose.yml up -d --wait --wait-timeout 180; then
   fail "Startup failed. Keep docker-compose.yml and database volume; inspect docker compose logs postgres."
 fi
 echo "Containers started. Web UI: http://$bind:$port/"
-echo "After verifying login, clear GUAC_ADMIN_PASSWORD in docker-compose.yml and recreate the stack."
+clear_initial_password
