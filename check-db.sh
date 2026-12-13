@@ -1,11 +1,12 @@
 #!/bin/sh
 # The temporary init server listens on Unix sockets only. Check via TCP,
-# using the configured DB credentials, schema and administrator grants.
+# using the network address (not localhost, which may use trust authentication),
+# configured DB credentials, schema and administrator grants.
 # Reject the exact stock hash on legacy installations as an extra safeguard.
 set -eu
 [ -n "${POSTGRES_PASSWORD:-}" ]
 result=$(PGPASSWORD="$POSTGRES_PASSWORD" PGCONNECT_TIMEOUT=3 psql -X -w \
-  -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -At <<'SQL'
+  -h guacamole-db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -At <<'SQL'
 SELECT EXISTS (SELECT 1 FROM guacamole_user)
    AND EXISTS (SELECT 1 FROM guacamole_system_permission WHERE permission = 'ADMINISTER')
    AND NOT EXISTS (
