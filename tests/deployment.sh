@@ -4,6 +4,7 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 for f in deploy.sh set-admin-password.sh; do bash -n "$f"; done
 sh -n check-db.sh
+bash -n configure-web-port.sh
 [[ ! -e docker-compose.yml && ! -L docker-compose.yml && ! -e .env && ! -L .env ]]
 if docker ps -a --format '{{.Names}}' | grep -Ex 'guacd|guacamole|guacamole-db'; then
   echo "Refusing to run against an existing Guacamole container." >&2; exit 1
@@ -13,7 +14,7 @@ export COMPOSE_DISABLE_ENV_FILE=1
 umask 077
 cp docker-compose.example.yml docker-compose.yml
 # This is a disposable test configuration; do not use these credentials in production.
-sed -i 's/POSTGRES_PASSWORD: &db-password ""/POSTGRES_PASSWORD: \&db-password "test-db-password-unique-2026"/;s/127.0.0.1:8082:8080/127.0.0.1:18082:8080/' docker-compose.yml
+sed -i 's/POSTGRES_PASSWORD: &db-password ""/POSTGRES_PASSWORD: \&db-password "test-db-password-unique-2026"/;s/127.0.0.1:3000:3000/127.0.0.1:18082:3000/' docker-compose.yml
 cleanup() {
   local rc=$?
   if (( rc != 0 )); then docker compose logs --no-color postgres guacamole || true; fi
@@ -50,6 +51,7 @@ before=$(sha256sum docker-compose.yml)
 bash deploy.sh --generate-only
 test "$(sha256sum docker-compose.yml)" = "$before"
 docker compose up -d --wait --wait-timeout 180
+test "$(docker compose port guacamole 3000)" = '127.0.0.1:18082'
 test "$(docker compose exec -T postgres printenv GUAC_ADMIN_PASSWORD)" = "$GUAC_ADMIN_PASSWORD"
 dbpass=$(docker compose exec -T postgres printenv POSTGRES_PASSWORD)
 [[ "$dbpass" =~ ^[a-f0-9]{64}$ ]]
