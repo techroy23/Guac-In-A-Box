@@ -95,8 +95,12 @@ services:
       # Format: HOST_IP:HOST_PORT:CONTAINER_PORT.
       # 127.0.0.1 is host-only. Choose a specific LAN IP when necessary.
       # 0.0.0.0 exposes all IPv4 interfaces, potentially including the internet.
-      # Change 8082 to your preferred host port; leave container port 8080.
-      - "127.0.0.1:8082:8080"
+      # Change the middle 3000 to your preferred host port; keep the last 3000.
+      - "127.0.0.1:3000:3000"
+    volumes:
+      # Upstream startup hook changes Tomcat from 8080 to our standard 3000.
+      # Keep this read-only mount; the stock image otherwise listens on 8080.
+      - ./configure-web-port.sh:/opt/guacamole/entrypoint.d/800-configure-web-port.sh:ro
     networks:
       - guacamole-net
 

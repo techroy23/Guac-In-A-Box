@@ -19,9 +19,9 @@ bash deploy.sh
 | Admin username | guacadmin | Your chosen login |
 | Admin password | Required | Strong, unique password, at least 12 characters |
 | Bind address | 127.0.0.1 | Host-only, or an explicit LAN IPv4 address |
-| Host port | 8082 | Change if already occupied |
+| Host port | 3000 | Change if already occupied |
 
-The installer generates a separate random database password, then creates **docker-compose.yml**, with comments retained and mode 600. No .env is required. Open http://127.0.0.1:8082/ on the Docker host, or use your configured address. For remote access, use a trusted HTTPS reverse proxy.
+The installer generates a separate random database password, then creates **docker-compose.yml**, with comments retained and mode 600. No .env is required. Open http://127.0.0.1:3000/ on the Docker host, or use your configured address. For remote access, use a trusted HTTPS reverse proxy.
 
 Run `bash deploy.sh --generate-only` to create the configuration without starting containers. Running the installer again uses your existing Compose file without changing credentials.
 
@@ -81,7 +81,7 @@ If initialization fails after PostgreSQL creates its directory, init scripts are
 | Database unhealthy | Original DB password, initialization logs and existing volume |
 | Login rejected | Initial admin settings never reset existing accounts |
 | UI not reachable | Host binding, port, firewall and reverse proxy |
-| Port conflict | Edit host port in the ports mapping, not container port 8080 |
+| Port conflict | Edit host port in the ports mapping, not container port 3000 |
 | Sessions fail | guacd logs and target service, credentials and connectivity |
 | Want /guacamole/ instead of / | Set WEBAPP_CONTEXT to guacamole |
 
@@ -125,7 +125,7 @@ docker compose pull
 docker compose up -d --wait
 ```
 
-Your private Compose file will not be overwritten by git pull. Review changes to the public example and manually apply relevant improvements to your private copy. Keep both Guacamole image tags in sync and follow upstream database schema migration guidance when changing versions.
+Your private Compose file will not be overwritten by git pull. To adopt the new port on an existing installation, copy the new web-service startup-hook mount from the public template and set the web port mapping to `127.0.0.1:3000:3000` (or retain your preferred host port with container port 3000). Apply both changes together; the stock image listens on 8080 without the hook. Preserve database credentials, project name, and volume. Existing private configurations using port 8080 internally remain functional if left unchanged. Review changes to the public example and manually apply relevant improvements to your private copy. Keep both Guacamole image tags in sync and follow upstream database schema migration guidance when changing versions.
 
 ## Project files
 
@@ -135,6 +135,7 @@ Your private Compose file will not be overwritten by git pull. Review changes to
 - initdb.sql: unmodified Apache 1.6.0 schema, no default-account seed
 - set-admin-password.sh: first-boot admin creation
 - check-db.sh: database health check
+- configure-web-port.sh: startup hook sets Tomcat HTTP listener to 3000
 - tests/deployment.sh: integration tests for disposable Docker hosts only
 
 GitHub Actions runs regression tests on pull requests; no images are published.

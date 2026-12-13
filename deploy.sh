@@ -59,8 +59,8 @@ done
 bind=$((10#$a)).$((10#$b)).$((10#$c)).$((10#$d))
 port=${GUAC_PORT:-}
 if [[ -z "$port" ]]; then
-  read -rp 'Web UI port [8082]: ' port
-  port=${port:-8082}
+  read -rp 'Web UI port [3000]: ' port
+  port=${port:-3000}
 fi
 [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || fail "Invalid port."
 port=$((10#$port))
@@ -105,8 +105,8 @@ while IFS= read -r line || [[ -n "$line" ]]; do
       printf '      GUAC_ADMIN_USERNAME: %s\n' "$(yaml_string "$admin")" ;;
     '      GUAC_ADMIN_PASSWORD: ""')
       printf '      GUAC_ADMIN_PASSWORD: %s\n' "$(yaml_string "$password")" ;;
-    '      - "127.0.0.1:8082:8080"')
-      printf '      - "%s:%s:8080"\n' "$bind" "$port" ;;
+    '      - "127.0.0.1:3000:3000"')
+      printf '      - "%s:%s:3000"\n' "$bind" "$port" ;;
     *) printf '%s\n' "$line"; continue ;;
   esac
   replaced=$((replaced+1))
