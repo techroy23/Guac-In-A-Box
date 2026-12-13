@@ -2,9 +2,16 @@
 # Disposable clean Docker host only. Never run on production.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-for f in deploy.sh set-admin-password.sh; do bash -n "$f"; done
-sh -n check-db.sh
-bash -n configure-web-port.sh
+for f in deploy.sh scripts/set-admin-password.sh scripts/configure-web-port.sh; do bash -n "$f"; done
+sh -n scripts/check-db.sh
+# Verify each old root name resolves to the same tracked content.
+for pair in 'initdb.sql:db/initdb.sql' 'set-admin-password.sh:scripts/set-admin-password.sh' 'check-db.sh:scripts/check-db.sh' 'configure-web-port.sh:scripts/configure-web-port.sh'; do
+  old=${pair%%:*}; new=${pair#*:}
+  test -L "$old"
+  test "$(readlink "$old")" = "$new"
+  test -f "$new"
+  cmp -s "$old" "$new"
+done
 [[ ! -e docker-compose.yml && ! -L docker-compose.yml && ! -e .env && ! -L .env ]]
 if docker ps -a --format '{{.Names}}' | grep -Ex 'guacd|guacamole|guacamole-db'; then
   echo "Refusing to run against an existing Guacamole container." >&2; exit 1
@@ -78,4 +85,17 @@ sed -i 's/^      GUAC_ADMIN_PASSWORD: .*/      GUAC_ADMIN_PASSWORD: ""/' docker-
 docker compose up -d --wait --wait-timeout 180
 test "$dbpass" = "$(docker compose exec -T postgres printenv POSTGRES_PASSWORD)"
 login
-echo "Installer, escaping, failed initialization, authentication and persistence passed."
+# Exercise existing generated Compose files using the old root bind sources.
+# Keep the existing database volume and credentials during recreation.
+docker compose down
+sed -i 's|\./db/initdb.sql:|./initdb.sql:|;s|\./scripts/set-admin-password.sh:|./set-admin-password.sh:|;s|\./scripts/check-db.sh:|./check-db.sh:|;s|\./scripts/configure-web-port.sh:|./configure-web-port.sh:|' docker-compose.yml
+docker compose config --quiet
+docker compose up -d --wait --wait-timeout 180
+test "$dbpass" = "$(docker compose exec -T postgres printenv POSTGRES_PASSWORD)"
+test "$(docker compose port guacamole 3000)" = '127.0.0.1:18082'
+login
+# The init scripts are not executed on existing volumes, so verify their
+# mounted bytes explicitly in addition to the healthcheck and live login.
+test "$(sha256sum db/initdb.sql | cut -d' ' -f1)" = "$(docker compose exec -T postgres sha256sum /docker-entrypoint-initdb.d/01-initdb.sql | cut -d' ' -f1)"
+test "$(sha256sum scripts/set-admin-password.sh | cut -d' ' -f1)" = "$(docker compose exec -T postgres sha256sum /docker-entrypoint-initdb.d/99-set-admin-password.sh | cut -d' ' -f1)"
+echo "Installer, escaping, failed initialization, authentication, persistence and legacy bind paths passed."

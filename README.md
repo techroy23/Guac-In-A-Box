@@ -127,16 +127,30 @@ docker compose up -d --wait
 
 Your private Compose file will not be overwritten by git pull. To adopt the new port on an existing installation, copy the new web-service startup-hook mount from the public template and set the web port mapping to `127.0.0.1:3000:3000` (or retain your preferred host port with container port 3000). Apply both changes together; the stock image listens on 8080 without the hook. Preserve database credentials, project name, and volume. Existing private configurations using port 8080 internally remain functional if left unchanged. Review changes to the public example and manually apply relevant improvements to your private copy. Keep both Guacamole image tags in sync and follow upstream database schema migration guidance when changing versions.
 
+### Folder layout update
+
+The helper scripts now live under `scripts/` and the SQL schema under `db/`. New Compose files use these paths. Existing private Compose files with root-level bind sources have Linux compatibility symlinks. To adopt the new layout, back up your private Compose file and change only the four host-side paths listed below; leave the container-side paths, `:ro` flags, port mapping, project name, credentials and volume unchanged. Do not recreate or delete the database volume for this layout change.
+
+| Old host-side bind source | New host-side bind source |
+|---|---|
+| `./initdb.sql` | `./db/initdb.sql` |
+| `./set-admin-password.sh` | `./scripts/set-admin-password.sh` |
+| `./check-db.sh` | `./scripts/check-db.sh` |
+| `./configure-web-port.sh` | `./scripts/configure-web-port.sh` |
+
+Only change the web-port hook path if it already exists in your Compose file. On checkouts without real symlink support, use the new paths before starting containers. The root aliases are not duplicate files and may be removed in a future release after migration.
+
 ## Project files
 
 - docker-compose.example.yml: tracked, commented configuration template
 - docker-compose.yml: generated private configuration (not tracked)
 - deploy.sh: interactive setup
-- initdb.sql: unmodified Apache 1.6.0 schema, no default-account seed
-- set-admin-password.sh: first-boot admin creation
-- check-db.sh: database health check
-- configure-web-port.sh: startup hook sets Tomcat HTTP listener to 3000
+- db/initdb.sql: unmodified Apache 1.6.0 schema, no default-account seed
+- scripts/set-admin-password.sh: first-boot admin creation
+- scripts/check-db.sh: database health check
+- scripts/configure-web-port.sh: startup hook sets Tomcat HTTP listener to 3000
 - tests/deployment.sh: integration tests for disposable Docker hosts only
+- Root-level helper/SQL symlinks: compatibility with previously generated Compose files; new installations use the organized paths
 
 GitHub Actions runs regression tests on pull requests; no images are published.
 
