@@ -1,1 +1,0 @@
-scripts/set-admin-password.sh

@@ -129,7 +129,7 @@ Your private Compose file will not be overwritten by git pull. To adopt the new 
 
 ### Folder layout update
 
-The helper scripts now live under `scripts/` and the SQL schema under `db/`. New Compose files use these paths. Existing private Compose files with root-level bind sources have Linux compatibility symlinks. To adopt the new layout, back up your private Compose file and change only the four host-side paths listed below; leave the container-side paths, `:ro` flags, port mapping, project name, credentials and volume unchanged. Do not recreate or delete the database volume for this layout change.
+The helper scripts now live under `scripts/` and the SQL schema under `db/`. New Compose files use these paths. **Existing private Compose files with root-level bind sources must be updated before restarting or recreating containers.** Back up your private Compose file and change only the four host-side paths listed below; leave the container-side paths, `:ro` flags, port mapping, project name, credentials and volume unchanged. Do not recreate or delete the database volume for this layout change.
 
 | Old host-side bind source | New host-side bind source |
 |---|---|
@@ -138,7 +138,7 @@ The helper scripts now live under `scripts/` and the SQL schema under `db/`. New
 | `./check-db.sh` | `./scripts/check-db.sh` |
 | `./configure-web-port.sh` | `./scripts/configure-web-port.sh` |
 
-Only change the web-port hook path if it already exists in your Compose file. On checkouts without real symlink support, use the new paths before starting containers. The root aliases are not duplicate files and may be removed in a future release after migration.
+Only change the web-port hook path if it already exists in your Compose file. The old root-level paths have been removed. Use the new paths before starting containers.
 
 ## Project files
 
@@ -150,7 +150,6 @@ Only change the web-port hook path if it already exists in your Compose file. On
 - scripts/check-db.sh: database health check
 - scripts/configure-web-port.sh: startup hook sets Tomcat HTTP listener to 3000
 - tests/deployment.sh: integration tests for disposable Docker hosts only
-- Root-level helper/SQL symlinks: compatibility with previously generated Compose files; new installations use the organized paths
 
 GitHub Actions runs regression tests on pull requests; no images are published.
 

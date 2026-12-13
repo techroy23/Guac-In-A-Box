@@ -20,6 +20,11 @@ export COMPOSE_DISABLE_ENV_FILE=1
 
 if [[ -e docker-compose.yml || -L docker-compose.yml ]]; then
   [[ -f docker-compose.yml && ! -L docker-compose.yml ]] || fail "Expected a regular docker-compose.yml."
+  # Older generated files use removed root-level bind sources. Refuse to
+  # start them until the user updates the paths; do not rewrite credentials.
+  if grep -Eq '\./(initdb\.sql|set-admin-password\.sh|check-db\.sh|configure-web-port\.sh):' docker-compose.yml; then
+    fail "Legacy bind paths in docker-compose.yml. Update the four host-side paths as described in README.md before starting."
+  fi
   chmod 600 docker-compose.yml
   echo "Using existing docker-compose.yml; not changing credentials or settings."
   if "$generate_only"; then exit 0; fi
