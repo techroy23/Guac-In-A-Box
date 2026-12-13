@@ -25,7 +25,7 @@ cleanup() {
   local rc=$?
   if (( rc != 0 )); then docker compose logs --no-color postgres guacamole || true; fi
   docker compose down -v --remove-orphans || true
-  rm -f docker-compose.yml
+  rm -f docker-compose.yml .docker-compose.tmp.regression .docker-compose.tmp.message
 }
 trap cleanup EXIT
 docker compose config --quiet
@@ -45,7 +45,7 @@ rm docker-compose.yml
 
 # Exercise the actual installer with special characters, without relying on .env.
 export GUAC_ADMIN_USERNAME=test_admin
-export GUAC_ADMIN_PASSWORD='test-${UNDEFINED} "quote" \slash #colon:'
+export GUAC_ADMIN_PASSWORD='test-${UNDEFINED} "quote" \slash #colon: ./check-db.sh:'
 export GUAC_BIND_ADDRESS=127.0.0.1 GUAC_PORT=18082
 bash deploy.sh --generate-only
 test "$(stat -c %a docker-compose.yml)" = 600
@@ -55,6 +55,23 @@ git check-ignore -q docker-compose.yml
 # docker compose config serialization, which can re-escape dollar characters.
 before=$(sha256sum docker-compose.yml)
 bash deploy.sh --generate-only
+test "$(sha256sum docker-compose.yml)" = "$before"
+# A real obsolete bind source must still fail in both mount syntaxes.
+# Do not start containers with intentionally invalid configurations.
+cp docker-compose.yml .docker-compose.tmp.regression
+sed -i 's|\./scripts/check-db.sh:|./check-db.sh:|' docker-compose.yml
+if bash deploy.sh --generate-only > .docker-compose.tmp.message 2>&1; then
+  echo "ERROR: legacy short-form mount was accepted" >&2; exit 1
+fi
+grep -q "Legacy bind paths" .docker-compose.tmp.message
+cp .docker-compose.tmp.regression docker-compose.yml
+sed -i 's|^      - ./scripts/check-db.sh:/usr/local/bin/guac-check-db.sh:ro$|      - type: bind\n        source: ./check-db.sh\n        target: /usr/local/bin/guac-check-db.sh\n        read_only: true|' docker-compose.yml
+if bash deploy.sh --generate-only > .docker-compose.tmp.message 2>&1; then
+  echo "ERROR: legacy long-form mount was accepted" >&2; exit 1
+fi
+grep -q "Legacy bind paths" .docker-compose.tmp.message
+mv .docker-compose.tmp.regression docker-compose.yml
+rm -f .docker-compose.tmp.message
 test "$(sha256sum docker-compose.yml)" = "$before"
 docker compose up -d --wait --wait-timeout 180
 test "$(docker compose port guacamole 3000)" = '127.0.0.1:18082'
