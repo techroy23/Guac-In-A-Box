@@ -94,4 +94,8 @@ docker compose up -d --wait --wait-timeout 180
 test "$dbpass" = "$(docker compose exec -T postgres printenv POSTGRES_PASSWORD)"
 test "$(docker compose port guacamole 3000)" = '127.0.0.1:18082'
 login
+# The init scripts are not executed on existing volumes, so verify their
+# mounted bytes explicitly in addition to the healthcheck and live login.
+test "$(sha256sum db/initdb.sql | cut -d' ' -f1)" = "$(docker compose exec -T postgres sha256sum /docker-entrypoint-initdb.d/01-initdb.sql | cut -d' ' -f1)"
+test "$(sha256sum scripts/set-admin-password.sh | cut -d' ' -f1)" = "$(docker compose exec -T postgres sha256sum /docker-entrypoint-initdb.d/99-set-admin-password.sh | cut -d' ' -f1)"
 echo "Installer, escaping, failed initialization, authentication, persistence and legacy bind paths passed."
