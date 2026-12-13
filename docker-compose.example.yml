@@ -18,6 +18,14 @@ services:
     container_name: guacd
     restart: always
     logging: *default-logging
+    # The official 1.6.0 image probes only every five minutes by default.
+    # Keep its exact probe, but check sooner so Compose --wait can finish.
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "4822"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
     # guacd has NO authentication. Never publish its port 4822.
     networks:
       - guacamole-net
