@@ -2,7 +2,7 @@
 # Disposable clean Docker host only. Never run on production.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-for f in deploy.sh scripts/set-admin-password.sh scripts/configure-web-port.sh; do bash -n "$f"; done
+for f in deploy.sh scripts/set-admin-password.sh scripts/configure-web-port.sh scripts/clear-admin-password.sh; do bash -n "$f"; done
 sh -n scripts/check-db.sh
 # Verify the organized layout has no legacy root files or links.
 for old in initdb.sql set-admin-password.sh check-db.sh configure-web-port.sh; do
@@ -95,6 +95,23 @@ fi
 if docker compose exec -T -e POSTGRES_PASSWORD=invalid-password postgres sh /usr/local/bin/guac-check-db.sh; then
   echo "ERROR: healthcheck accepted incorrect DB password" >&2; exit 1
 fi
+# Simulate an unavailable login API without waiting through all retries.
+# This must not change the file, password environment or running database.
+mock_dir=$(mktemp -d)
+printf '#!/bin/sh\nexit 22\n' > "$mock_dir/curl"
+printf '#!/bin/sh\nexit 0\n' > "$mock_dir/sleep"
+chmod 700 "$mock_dir/curl" "$mock_dir/sleep"
+failure_db_id=$(docker compose ps -q postgres)
+if PATH="$mock_dir:$PATH" bash deploy.sh --clear-admin-password > .docker-compose.tmp.message 2>&1; then
+  rm -rf -- "$mock_dir"
+  echo "ERROR: cleanup succeeded without login" >&2; exit 1
+fi
+rm -rf -- "$mock_dir"
+grep -q "Login could not be verified" .docker-compose.tmp.message
+rm -f .docker-compose.tmp.message
+test "$(sha256sum docker-compose.yml)" = "$before"
+test "$failure_db_id" = "$(docker compose ps -q postgres)"
+test "$(docker compose exec -T postgres printenv GUAC_ADMIN_PASSWORD)" = "$GUAC_ADMIN_PASSWORD"
 # Explicit cleanup for an existing running generated configuration.
 old_db_id=$(docker compose ps -q postgres)
 old_web_id=$(docker compose ps -q guacamole)

@@ -148,6 +148,7 @@ Only change the web-port hook path if it already exists in your Compose file. Th
 - db/initdb.sql: unmodified Apache 1.6.0 schema, no default-account seed
 - scripts/set-admin-password.sh: first-boot admin creation
 - scripts/check-db.sh: database health check
+- scripts/clear-admin-password.sh: verified one-time password cleanup
 - scripts/configure-web-port.sh: startup hook sets Tomcat HTTP listener to 3000
 - tests/deployment.sh: integration tests for disposable Docker hosts only
 
