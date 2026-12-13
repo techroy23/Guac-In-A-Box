@@ -46,8 +46,8 @@ services:
       POSTGRES_PASSWORD: &db-password ""
       # First boot only: choose your web administrator name and password.
       # Use a different password from the database, at least 12 characters.
-      # After successful setup, clear the admin password here and recreate
-      # postgres. It is not needed again for this initialized volume.
+      # deploy.sh clears this automatically after verified login on fresh setup.
+      # Manual setup: after successful login, clear it and recreate postgres.
       GUAC_ADMIN_USERNAME: "guacadmin"
       GUAC_ADMIN_PASSWORD: ""
     volumes:
