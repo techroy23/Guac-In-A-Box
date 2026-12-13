@@ -1,8 +1,19 @@
+# Official Guacamole images; keep the Guacamole and guacd tags in sync.
+# Run bash deploy.sh or copy .env.example to .env and edit it.
+# A dedicated bridge is intentional: guacd has no authentication.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   guacd:
     image: guacamole/guacd:1.6.0
     container_name: guacd
     restart: always
+    logging: *default-logging
+    # Do NOT publish port 4822.
     networks:
       - guacamole-net
 
@@ -10,22 +21,27 @@ services:
     image: postgres:17-alpine
     container_name: guacamole-db
     restart: always
+    logging: *default-logging
     environment:
+      # Preserve the original database credentials for existing volumes.
       POSTGRES_DB: ${GUAC_DATABASE:-guacamole_db}
       POSTGRES_USER: ${GUAC_USERNAME:-guacamole_user}
       POSTGRES_PASSWORD: ${GUAC_PASSWORD:-}
+      # First boot only; these do not reset an existing account.
       GUAC_ADMIN_PASSWORD: ${GUAC_ADMIN_PASSWORD:-}
       GUAC_ADMIN_USERNAME: ${GUAC_ADMIN_USERNAME:-guacadmin}
     volumes:
       - guacamole-db-data:/var/lib/postgresql/data
-      - ./initdb.sql:/docker-entrypoint-initdb.d/01-initdb.sql
-      - ./set-admin-password.sh:/docker-entrypoint-initdb.d/99-set-admin-password.sh
+      - ./initdb.sql:/docker-entrypoint-initdb.d/01-initdb.sql:ro
+      - ./set-admin-password.sh:/docker-entrypoint-initdb.d/99-set-admin-password.sh:ro
+      - ./check-db.sh:/usr/local/bin/guac-check-db.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${GUAC_USERNAME:-guacamole_user} -d ${GUAC_DATABASE:-guacamole_db}"]
+      # Verify actual database readiness, not merely a listening socket.
+      test: ["CMD", "sh", "/usr/local/bin/guac-check-db.sh"]
       interval: 5s
-      timeout: 3s
-      retries: 10
-      start_period: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
     networks:
       - guacamole-net
 
@@ -33,6 +49,7 @@ services:
     image: guacamole/guacamole:1.6.0
     container_name: guacamole
     restart: always
+    logging: *default-logging
     depends_on:
       guacd:
         condition: service_started
@@ -44,9 +61,18 @@ services:
       POSTGRESQL_PASSWORD: ${GUAC_PASSWORD:-}
       POSTGRESQL_HOSTNAME: guacamole-db
       GUACD_HOSTNAME: guacd
-      WEBAPP_CONTEXT: ROOT
+      # ROOT serves at /; guacamole serves at /guacamole/.
+      WEBAPP_CONTEXT: ${WEBAPP_CONTEXT:-ROOT}
+      # Optional authenticator-app MFA; users must enroll when enabled.
+      TOTP_ENABLED: ${TOTP_ENABLED:-false}
+      # Only enable behind a trusted reverse proxy.
+      REMOTE_IP_VALVE_ENABLED: ${REMOTE_IP_VALVE_ENABLED:-false}
+      # Java regex matching only the trusted proxy address(es).
+      PROXY_ALLOWED_IPS_REGEX: ${PROXY_ALLOWED_IPS_REGEX:-^$}
     ports:
-      - "${GUAC_BIND_ADDRESS:-0.0.0.0}:${GUAC_PORT:-8082}:8080"
+      # Host-local by default. Set a specific LAN IP or 0.0.0.0 deliberately.
+      # Host port stays 8082 for compatibility; container port stays 8080.
+      - "${GUAC_BIND_ADDRESS:-127.0.0.1}:${GUAC_PORT:-8082}:8080"
     networks:
       - guacamole-net
 

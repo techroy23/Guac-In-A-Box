@@ -1,74 +1,79 @@
 #!/bin/bash
-set -e
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+fail() { printf 'ERROR: %s\n' "$1" >&2; exit 1; }
+docker compose version >/dev/null
 
-DIR="$(cd "$(dirname "$0")" && pwd)"
-cd "$DIR"
-
-MIN_PASSWORD_LENGTH=12
-DEFAULT_PORT=8082
-DEFAULT_BIND=0.0.0.0
-
-fail() {
-  echo "ERROR: $1" >&2
-  exit 1
-}
-
-require_strong_password() {
-  local label="$1"
-  local value="$2"
-  if [ ${#value} -lt "$MIN_PASSWORD_LENGTH" ]; then
-    fail "$label must be at least $MIN_PASSWORD_LENGTH characters (got ${#value})."
-  fi
-}
-
-# 1) Admin username (default: stock 'guacadmin'; rename applied by set-admin-password.sh)
-if [ -n "$GUAC_ADMIN_USERNAME" ]; then
-  ADMIN_USERNAME="$GUAC_ADMIN_USERNAME"
-else
-  read -rp "Guacamole admin username [guacadmin]: " ADMIN_USERNAME
-  ADMIN_USERNAME="${ADMIN_USERNAME:-guacadmin}"
+if [[ -e .env || -L .env ]]; then
+  echo "Using existing .env; administrator settings only apply to an empty database."
+  docker compose up -d --wait --wait-timeout 120
+  echo "Containers started. Check the web UI using the settings in .env."
+  exit 0
 fi
-if ! [[ "$ADMIN_USERNAME" =~ ^[A-Za-z0-9_.-]{1,64}$ ]]; then
-  fail "Invalid admin username '$ADMIN_USERNAME' (allowed: A-Z a-z 0-9 _ . -)."
-fi
-export GUAC_ADMIN_USERNAME="$ADMIN_USERNAME"
 
-# 2) Admin password. PostgreSQL reuses the same password - the database is only
-#    reachable inside the Docker network, so it does not leak externally.
-if [ -n "$GUAC_ADMIN_PASSWORD" ]; then
-  ADMIN_PW="$GUAC_ADMIN_PASSWORD"
-else
-  read -rsp "Guacamole admin password (min ${MIN_PASSWORD_LENGTH} chars): " ADMIN_PW
-  echo ""
-fi
-require_strong_password "Guacamole admin password" "$ADMIN_PW"
-export GUAC_ADMIN_PASSWORD="$ADMIN_PW"
-export GUAC_PASSWORD="$ADMIN_PW"
+# Do not generate new credentials for an existing volume from an older version.
+existing=$(docker volume ls --filter label=com.docker.compose.volume=guacamole-db-data --format '{{.Name}}')
+[[ -z "$existing" ]] || fail "Existing Guacamole volume detected. Recreate .env with ORIGINAL DB credentials and bind/port settings. Do not delete your volume."
+[[ -z "${GUAC_PASSWORD:-}" ]] || fail "For custom DB credentials, create .env manually."
 
-# 3) Bind address (default: 0.0.0.0 - all interfaces, for LAN access)
-if [ -n "$GUAC_BIND_ADDRESS" ]; then
-  BIND_ADDRESS="$GUAC_BIND_ADDRESS"
-else
-  read -rp "Bind address [${DEFAULT_BIND}]: " BIND_ADDRESS
-  BIND_ADDRESS="${BIND_ADDRESS:-$DEFAULT_BIND}"
+admin=${GUAC_ADMIN_USERNAME:-}
+if [[ -z "$admin" ]]; then
+  read -rp 'Guacamole admin username [guacadmin]: ' admin
+  admin=${admin:-guacadmin}
 fi
-export GUAC_BIND_ADDRESS="$BIND_ADDRESS"
-
-# 4) Web UI port (default: 8082)
-if [ -n "$GUAC_PORT" ]; then
-  PORT="$GUAC_PORT"
-else
-  read -rp "Web UI port [${DEFAULT_PORT}]: " PORT
-  PORT="${PORT:-$DEFAULT_PORT}"
+[[ "$admin" =~ ^[A-Za-z0-9_.-]{1,64}$ ]] || fail "Invalid administrator username."
+password=${GUAC_ADMIN_PASSWORD:-}
+if [[ -z "$password" ]]; then
+  IFS= read -rsp 'Guacamole admin password (min 12 chars): ' password
+  echo
 fi
-if ! [[ "$PORT" =~ ^[0-9]+$ ]] || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
-  fail "Invalid port '$PORT' (must be 1-65535)."
+(( ${#password} >= 12 )) || fail "Administrator password must be at least 12 characters."
+
+bind=${GUAC_BIND_ADDRESS:-}
+if [[ -z "$bind" ]]; then
+  read -rp 'Bind IPv4 address [127.0.0.1]: ' bind
+  bind=${bind:-127.0.0.1}
 fi
-export GUAC_PORT="$PORT"
+[[ "$bind" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || fail "Enter an IPv4 address; configure other address types manually."
+IFS=. read -r a b c d <<< "$bind"
+for octet in "$a" "$b" "$c" "$d"; do
+  (( 10#$octet <= 255 )) || fail "Invalid IPv4 address."
+done
+port=${GUAC_PORT:-}
+if [[ -z "$port" ]]; then
+  read -rp 'Web UI port [8082]: ' port
+  port=${port:-8082}
+fi
+[[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || fail "Invalid port."
+port=$((10#$port))
+db=${GUAC_DATABASE:-guacamole_db}
+dbuser=${GUAC_USERNAME:-guacamole_user}
+[[ "$db" =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ && "$dbuser" =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ ]] || fail "Invalid database name or user; use manual configuration."
 
-echo ""
-echo "Starting Guacamole..."
-docker compose up -d
+dbpassword=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+[[ "$dbpassword" =~ ^[a-f0-9]{64}$ && "$dbpassword" != "$password" ]] || fail "Could not generate a distinct database password."
 
-echo ""
-echo "Guacamole web UI: http://${GUAC_BIND_ADDRESS}:${GUAC_PORT}"
+# Write persistent settings atomically without overwriting existing secrets.
+# Admin password is transient; it is not written to disk by this script.
+umask 077
+tmp=$(mktemp .env.tmp.XXXXXX)
+trap 'rm -f -- "$tmp"' EXIT
+cat > "$tmp" <<ENV
+GUAC_DATABASE=$db
+GUAC_USERNAME=$dbuser
+GUAC_PASSWORD=$dbpassword
+GUAC_ADMIN_PASSWORD=
+GUAC_ADMIN_USERNAME=$admin
+GUAC_BIND_ADDRESS=$bind
+GUAC_PORT=$port
+ENV
+ln -- "$tmp" .env || fail "Could not create .env without overwriting."
+rm -f -- "$tmp"
+trap - EXIT
+export GUAC_DATABASE="$db" GUAC_USERNAME="$dbuser" GUAC_PASSWORD="$dbpassword"
+export GUAC_ADMIN_PASSWORD="$password" GUAC_ADMIN_USERNAME="$admin" GUAC_BIND_ADDRESS="$bind" GUAC_PORT="$port"
+if ! docker compose up -d --wait --wait-timeout 120; then
+  fail "Startup failed. Check docker compose logs postgres. Keep the database volume and see README for recovery."
+fi
+echo "Containers started. Web UI: http://$bind:$port/"
+echo "Keep .env private; it contains the database password."

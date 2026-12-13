@@ -10,3 +10,7 @@ docker-compose.override.yml
 # OS junk
 .DS_Store
 Thumbs.db
+
+.env.tmp.*
+*.dump
+guac-backup*.sql
